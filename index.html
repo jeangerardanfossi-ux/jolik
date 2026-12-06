@@ -163,6 +163,24 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
 .sheet-foot{display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap}
 .hint{font-size:12.5px; color:var(--muted); margin:0}
 
+/* Historique des parties */
+.hist{display:flex; flex-direction:column; gap:10px}
+.game{border:1px solid var(--line); border-radius:12px; padding:12px 14px; background:var(--surface-2); display:flex; flex-direction:column; gap:8px}
+.game-head{display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap}
+.game-date{font-weight:800}
+.game-win{font-size:13px; font-weight:800; color:var(--felt)}
+.game-scores{display:flex; flex-wrap:wrap; gap:6px}
+.game-scores .chip b{font-variant-numeric:tabular-nums}
+.game-scores .chip.w{border-color:var(--gold); color:var(--ink)}
+.game-scores .chip.x{text-decoration:line-through; text-decoration-color:var(--red)}
+.game-meta{display:grid; grid-template-columns:auto 1fr; gap:2px 10px; font-size:13px; color:var(--muted); font-variant-numeric:tabular-nums}
+.game-meta dt{font-weight:700}
+.game-meta dd{margin:0; color:var(--ink)}
+.game-foot{display:flex; justify-content:flex-end}
+.linkbtn{border:none; background:none; padding:4px 0; font-size:12.5px; font-weight:700; color:var(--muted); text-decoration:underline}
+.linkbtn.danger{color:var(--red)}
+.hist-sum{font-size:13px; color:var(--muted); font-weight:600}
+
 @media (max-width:560px){
   .brand h1{font-size:32px}
   .total{font-size:52px}
@@ -190,6 +208,7 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
     </div>
     <div class="hdr-actions">
       <button class="btn" id="btn-install" type="button" hidden>Installer l'app</button>
+      <button class="btn" id="btn-history" type="button">Historique</button>
       <button class="btn" id="btn-rules" type="button">Règles de la partie</button>
       <button class="btn primary" id="btn-new" type="button">Nouvelle partie</button>
     </div>
@@ -261,7 +280,7 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
     };
   }
   function freshState(players, settings){
-    return {demo:false, players, settings, rounds:[], draft:null};
+    return {demo:false, players, settings, rounds:[], draft:null, startedAt:Date.now(), archivedId:null};
   }
 
   let state = null;
@@ -270,6 +289,39 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
   state.settings = {...DEFAULTS, ...state.settings};
 
   function save(){ try { localStorage.setItem(KEY, JSON.stringify(state)); } catch(e) {} }
+
+  /* ---------- Historique des parties terminées ---------- */
+  const ARCHIVE_KEY = 'jolik-archive-v1';
+  let archive = [];
+  try { const raw = localStorage.getItem(ARCHIVE_KEY); if (raw) archive = JSON.parse(raw) || []; } catch(e) {}
+  if (!Array.isArray(archive)) archive = [];
+  function saveArchive(){ try { localStorage.setItem(ARCHIVE_KEY, JSON.stringify(archive)); } catch(e) {} }
+
+  function syncArchive(over, winner, t, out){
+    if (state.demo) return;
+    if (over && !state.archivedId){
+      const id = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+      const first = state.rounds[0]?.at, last = state.rounds[state.rounds.length-1]?.at;
+      archive.unshift({
+        id,
+        startedAt: state.startedAt || first || Date.now(),
+        endedAt: last || Date.now(),
+        rounds: state.rounds.length,
+        players: state.players.map((name,i) => ({name, total:t[i], out:!!out[i]})),
+        winners: winner.map(i => state.players[i]),
+        limit: state.settings.limit,
+        mode: state.settings.mode,
+        detail: state.rounds
+      });
+      state.archivedId = id;
+      saveArchive();
+    } else if (!over && state.archivedId){
+      // la partie a repris (dernière manche annulée, règles modifiées) : on la retire de l'historique
+      archive = archive.filter(g => g.id !== state.archivedId);
+      state.archivedId = null;
+      saveArchive();
+    }
+  }
 
   /* ---------- Calculs ---------- */
   function totals(){
@@ -321,6 +373,7 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
   function render(popIdx){
     const {t, out, over, winner} = status();
     const s = state.settings;
+    syncArchive(over, winner, t, out);
     $('demo-notice').hidden = !state.demo;
 
     $('rules').innerHTML =
@@ -366,7 +419,7 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
       const names = winner.map(i => esc(state.players[i])).join(' et ');
       w.hidden = false;
       w.innerHTML = `<div><h2>${names} ${winner.length>1?'gagnent':'gagne'} !</h2>
-        <p>Partie terminée en ${state.rounds.length} manches · ${winner.map(i=>t[i]).join(' / ')} pts</p></div>
+        <p>Partie terminée en ${state.rounds.length} manches · ${winner.map(i=>t[i]).join(' / ')} pts${state.archivedId ? ' · enregistrée dans l\'historique' : ''}</p></div>
         <div class="hdr-actions">
           <button class="btn ghost" type="button" data-act="undo">Annuler la dernière manche</button>
           <button class="btn" type="button" data-act="rematch">Revanche</button>
@@ -575,8 +628,66 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
   $('sheet').addEventListener('input', e => {
     const n = e.target.dataset.name; if (n !== undefined) setup.names[+n] = e.target.value;
   });
+  let histConfirm = null; // id de la partie à supprimer, ou 'all'
+  function fmtDay(ms){ const t = new Date(ms).toLocaleDateString('fr-FR', {weekday:'long', day:'numeric', month:'long', year:'numeric'}); return t.charAt(0).toUpperCase() + t.slice(1); }
+  function fmtDT(ms){ const d = new Date(ms); return d.toLocaleDateString('fr-FR', {day:'2-digit', month:'2-digit', year:'numeric'}) + ' à ' + d.toLocaleTimeString('fr-FR', {hour:'2-digit', minute:'2-digit'}); }
+  function fmtDur(ms){
+    const m = Math.max(0, Math.round(ms / 60000));
+    if (m < 60) return m + ' min';
+    const h = Math.floor(m / 60), r = m % 60;
+    return h + ' h ' + String(r).padStart(2,'0');
+  }
+  function openHistory(){ setup = null; histConfirm = null; drawHistory(); $('modal').hidden = false; }
+  function drawHistory(){
+    const n = archive.length;
+    const list = n ? archive.map(g => {
+      const sorted = [...g.players].sort((a,b) => (a.out-b.out) || (a.total-b.total));
+      const confirm = histConfirm === g.id;
+      return `<article class="game">
+        <div class="game-head">
+          <span class="game-date">${fmtDay(g.endedAt)}</span>
+          <span class="game-win">${g.winners.map(esc).join(' et ')} ${g.winners.length>1?'gagnent':'gagne'}</span>
+        </div>
+        <div class="game-scores">${sorted.map(p => `<span class="chip ${g.winners.includes(p.name)?'w':''} ${p.out?'x':''}">${esc(p.name)} <b>${p.total}</b></span>`).join('')}</div>
+        <dl class="game-meta">
+          <dt>Début</dt><dd>${fmtDT(g.startedAt)}</dd>
+          <dt>Fin</dt><dd>${fmtDT(g.endedAt)}</dd>
+          <dt>Durée</dt><dd>${fmtDur(g.endedAt - g.startedAt)}</dd>
+          <dt>Manches</dt><dd>${g.rounds}</dd>
+        </dl>
+        <div class="game-foot">${confirm
+          ? `<button class="linkbtn" type="button" data-act="hcancel">Garder</button>&nbsp;&nbsp;<button class="linkbtn danger" type="button" data-act="hdel" data-id="${g.id}">Oui, supprimer cette partie</button>`
+          : `<button class="linkbtn" type="button" data-act="hask" data-id="${g.id}">Supprimer</button>`}</div>
+      </article>`;
+    }).join('') : '<p class="empty">Aucune partie terminée pour l\'instant. Chaque partie s\'enregistre ici automatiquement dès qu\'il y a un gagnant.</p>';
+    $('sheet').innerHTML = `
+      <h2 id="modal-title">Historique des parties</h2>
+      ${n ? `<p class="hist-sum">${n} partie${n>1?'s':''} terminée${n>1?'s':''}, de la plus récente à la plus ancienne. Enregistré sur cet appareil.</p>` : ''}
+      <div class="hist">${list}</div>
+      ${histConfirm === 'all' ? '<div class="notice"><span><strong>Tout l\'historique sera effacé.</strong> Cette action est définitive.</span></div>' : ''}
+      <div class="sheet-foot">
+        ${n ? (histConfirm === 'all'
+          ? '<button class="btn ghost" type="button" data-act="hcancel">Annuler</button><button class="btn danger" type="button" data-act="hclear">Oui, tout effacer</button>'
+          : '<button class="btn ghost danger" type="button" data-act="hask" data-id="all">Effacer l\'historique</button>') : ''}
+        <button class="btn primary" type="button" data-act="close">Fermer</button>
+      </div>`;
+  }
+
   $('sheet').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
+    const act = b.dataset.act;
+    if (act === 'hask'){ histConfirm = b.dataset.id; drawHistory(); return; }
+    if (act === 'hcancel'){ histConfirm = null; drawHistory(); return; }
+    if (act === 'hdel'){
+      const id = b.dataset.id;
+      archive = archive.filter(g => g.id !== id);
+      if (state.archivedId === id) state.archivedId = 'deleted';
+      saveArchive(); save(); histConfirm = null; drawHistory(); return;
+    }
+    if (act === 'hclear'){
+      archive = []; if (state.archivedId) state.archivedId = 'deleted';
+      saveArchive(); save(); histConfirm = null; drawHistory(); return;
+    }
     if (b.dataset.count){
       const r = readSettings(); if (r.settings) setup.settings = r.settings;
       setup.count = +b.dataset.count; setup.confirm = false; drawSetup(); return;
@@ -603,6 +714,7 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
   $('btn-new').addEventListener('click', () => openSetup('new'));
   $('btn-demo-start').addEventListener('click', () => openSetup('new'));
   $('btn-rules').addEventListener('click', () => openSetup('rules'));
+  $('btn-history').addEventListener('click', openHistory);
 
   /* ---------- Installation (PWA) ---------- */
   let deferredPrompt = null;

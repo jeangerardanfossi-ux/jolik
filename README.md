@@ -6,6 +6,7 @@ Elle est 100 % statique : aucun build, aucune dépendance. Hébergée sur Vercel
 - Adresse : https://jolik.vercel.app (ou l'adresse attribuée par Vercel)
 - Fonctionne hors connexion après la première visite (service worker `sw.js`)
 - Les parties sont enregistrées dans le navigateur de l'appareil (`localStorage`)
+- Historique des parties terminées (bouton « Historique ») : date, scores, début, fin, durée et nombre de manches
 - Page non indexée par les moteurs (`noindex`)
 
 ## Fichiers
