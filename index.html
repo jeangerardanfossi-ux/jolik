@@ -180,6 +180,12 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
 .linkbtn{border:none; background:none; padding:4px 0; font-size:12.5px; font-weight:700; color:var(--muted); text-decoration:underline}
 .linkbtn.danger{color:var(--red)}
 .hist-sum{font-size:13px; color:var(--muted); font-weight:600}
+.hist-title{margin:4px 0 0; font-family:var(--display); font-weight:900; font-size:20px; letter-spacing:.01em}
+.game.paused{background:var(--surface); border-color:var(--felt)}
+.game-foot{gap:12px; align-items:center}
+.btn.sm{padding:6px 12px; font-size:13px}
+.idle{align-items:flex-start}
+.idle p{margin:0; color:var(--muted); font-weight:600}
 
 @media (max-width:560px){
   .brand h1{font-size:32px}
@@ -208,7 +214,8 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
     </div>
     <div class="hdr-actions">
       <button class="btn" id="btn-install" type="button" hidden>Installer l'app</button>
-      <button class="btn" id="btn-history" type="button">Historique</button>
+      <button class="btn" id="btn-pause" type="button" hidden>Mettre de côté</button>
+      <button class="btn" id="btn-history" type="button">Parties</button>
       <button class="btn" id="btn-rules" type="button">Règles de la partie</button>
       <button class="btn primary" id="btn-new" type="button">Nouvelle partie</button>
     </div>
@@ -224,6 +231,21 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
     <button class="btn primary" id="btn-demo-start" type="button">Créer ma partie</button>
   </div>
 
+  <div id="paused-notice" class="notice" hidden>
+    <span id="paused-text"></span>
+    <button class="btn" id="btn-paused-list" type="button">Voir les parties</button>
+  </div>
+
+  <section class="panel idle" id="idle" hidden>
+    <h2>Aucune partie en cours</h2>
+    <p>La partie a été mise de côté. Commencez-en une nouvelle, ou reprenez une partie interrompue quand vous voulez.</p>
+    <div class="hdr-actions">
+      <button class="btn primary" id="btn-idle-new" type="button">Nouvelle partie</button>
+      <button class="btn" id="btn-idle-list" type="button">Reprendre une partie</button>
+    </div>
+  </section>
+
+  <div id="game" class="wrap" style="max-width:none">
   <div class="rules" id="rules"></div>
 
   <section id="winner" class="winner" hidden></section>
@@ -250,6 +272,7 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
     </div>
     <div id="history"></div>
   </section>
+  </div>
 </div>
 
 <div class="modal" id="modal" hidden>
@@ -297,8 +320,29 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
   if (!Array.isArray(archive)) archive = [];
   function saveArchive(){ try { localStorage.setItem(ARCHIVE_KEY, JSON.stringify(archive)); } catch(e) {} }
 
+  /* ---------- Parties interrompues (mises de côté) ---------- */
+  const PAUSED_KEY = 'jolik-paused-v1';
+  let paused = [];
+  try { const raw = localStorage.getItem(PAUSED_KEY); if (raw) paused = JSON.parse(raw) || []; } catch(e) {}
+  if (!Array.isArray(paused)) paused = [];
+  function savePaused(){ try { localStorage.setItem(PAUSED_KEY, JSON.stringify(paused)); } catch(e) {} }
+  function isInProgress(){ return !state.demo && !state.idle && state.rounds.length > 0 && !status().over; }
+  function pauseCurrent(){
+    paused.unshift({ id:'p' + Date.now().toString(36) + Math.random().toString(36).slice(2,6), pausedAt:Date.now(), state:JSON.parse(JSON.stringify(state)) });
+    savePaused();
+  }
+  function idleState(){ return {idle:true, demo:false, players:[], prevPlayers:[...state.players], settings:{...state.settings}, rounds:[], draft:null}; }
+  function pauseAndIdle(){ if (!isInProgress()) return; pauseCurrent(); state = idleState(); render(); }
+  function resumeGame(id){
+    const rec = paused.find(p => p.id === id); if (!rec) return;
+    paused = paused.filter(p => p.id !== id);
+    if (isInProgress()) pauseCurrent();
+    state = rec.state; state.settings = {...DEFAULTS, ...state.settings};
+    savePaused(); $('modal').hidden = true; render();
+  }
+
   function syncArchive(over, winner, t, out){
-    if (state.demo) return;
+    if (state.demo || state.idle) return;
     if (over && !state.archivedId){
       const id = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
       const first = state.rounds[0]?.at, last = state.rounds[state.rounds.length-1]?.at;
@@ -324,11 +368,12 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
   }
 
   /* ---------- Calculs ---------- */
-  function totals(){
-    const t = state.players.map(() => 0);
-    state.rounds.forEach(r => r.scores.forEach((v,i) => { if (v !== null) t[i] += v; }));
+  function totalsOf(st){
+    const t = st.players.map(() => 0);
+    st.rounds.forEach(r => r.scores.forEach((v,i) => { if (v !== null) t[i] += v; }));
     return t;
   }
+  function totals(){ return totalsOf(state); }
   function outAfter(roundCount){
     // joueurs éliminés après N manches (mode élimination)
     if (state.settings.mode !== 'elim') return state.players.map(() => false);
@@ -375,6 +420,15 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
     const s = state.settings;
     syncArchive(over, winner, t, out);
     $('demo-notice').hidden = !state.demo;
+    const np = paused.length;
+    $('paused-notice').hidden = !np;
+    $('paused-text').innerHTML = np ? `<strong>${np} partie${np>1?'s':''} interrompue${np>1?'s':''}</strong> à reprendre quand vous voulez.` : '';
+    $('btn-pause').hidden = !(!state.demo && !state.idle && state.rounds.length > 0 && !over);
+    $('btn-rules').hidden = !!state.idle;
+    $('idle').hidden = !state.idle;
+    $('game').hidden = !!state.idle;
+    $('btn-idle-list').hidden = !np;
+    if (state.idle){ save(); return; }
 
     $('rules').innerHTML =
       `<span class="chip">Ne pas dépasser <b>${s.limit} pts</b></span>` +
@@ -565,16 +619,17 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
   /* ---------- Modale nouvelle partie / règles ---------- */
   let setup = null;
   function openSetup(mode){
-    const base = state.demo ? {players:['','','',''].slice(0,4), count:2} : {players:[...state.players], count:state.players.length};
+    const prev = state.idle ? (state.prevPlayers || []) : state.players;
+    const base = state.demo ? {players:[], count:2} : {players:[...prev], count:Math.max(2, prev.length)};
     const names = [0,1,2,3].map(i => base.players[i] || '');
-    setup = {mode, count: mode==='rules' ? state.players.length : (state.demo ? 2 : base.count), names, settings:{...(state.demo?DEFAULTS:state.settings)}, confirm:false};
+    setup = {mode, count: mode==='rules' ? state.players.length : base.count, names, settings:{...(state.demo?DEFAULTS:state.settings)}};
     drawSetup();
     $('modal').hidden = false;
     setTimeout(() => $('sheet').querySelector('input')?.focus(), 30);
   }
   function drawSetup(){
     const st = setup, rules = st.mode === 'rules';
-    const inProgress = !state.demo && state.rounds.length > 0 && !rules;
+    const inProgress = !rules && isInProgress();
     $('sheet').innerHTML = `
       <h2 id="modal-title">${rules ? 'Règles de la partie' : 'Nouvelle partie'}</h2>
       ${rules ? '<p class="hint">Les changements s\'appliquent à la partie en cours. Les manches déjà jouées gardent leurs points.</p>' : `
@@ -608,11 +663,11 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
           <input id="set-onefull" type="number" inputmode="numeric" min="0" step="1" value="${st.settings.oneShotFull}"></div>
       </div>
       <p class="hint">« Main pleine » : le joueur n'a rien posé quand la manche se termine. « D'un coup » : le gagnant a posé tout son jeu en une seule fois.</p>
-      ${st.confirm ? '<div class="notice"><span><strong>La partie en cours sera effacée.</strong> Confirmez pour repartir de zéro.</span></div>' : ''}
+      ${inProgress ? '<div class="notice"><span><strong>La partie en cours sera mise de côté.</strong> Vous pourrez la reprendre depuis « Parties ».</span></div>' : ''}
       <div class="err" id="setup-err"></div>
       <div class="sheet-foot">
         <button class="btn ghost" type="button" data-act="close">Fermer</button>
-        <button class="btn primary ${st.confirm?'danger':''}" type="button" data-act="go">${rules ? 'Enregistrer' : st.confirm ? 'Oui, effacer et commencer' : (inProgress ? 'Commencer une nouvelle partie' : 'Commencer')}</button>
+        <button class="btn primary" type="button" data-act="go">${rules ? 'Enregistrer' : 'Commencer'}</button>
       </div>`;
   }
   function readSettings(){
@@ -639,7 +694,28 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
   }
   function openHistory(){ setup = null; histConfirm = null; drawHistory(); $('modal').hidden = false; }
   function drawHistory(){
-    const n = archive.length;
+    const n = archive.length, np = paused.length;
+    const pausedList = paused.map(rec => {
+      const st = rec.state, t = totalsOf(st);
+      const order = st.players.map((name,i) => ({name, total:t[i]})).sort((a,b) => a.total - b.total);
+      const start = st.startedAt || st.rounds[0]?.at || rec.pausedAt;
+      const confirm = histConfirm === 'p:' + rec.id;
+      return `<article class="game paused">
+        <div class="game-head">
+          <span class="game-date">${fmtDay(rec.pausedAt)}</span>
+          <span class="game-win">${order.length ? esc(order[0].name) + ' mène' : ''}</span>
+        </div>
+        <div class="game-scores">${order.map((p,k) => `<span class="chip ${k===0?'w':''}">${esc(p.name)} <b>${p.total}</b></span>`).join('')}</div>
+        <dl class="game-meta">
+          <dt>Début</dt><dd>${fmtDT(start)}</dd>
+          <dt>Interrompue</dt><dd>${fmtDT(rec.pausedAt)}</dd>
+          <dt>Manches</dt><dd>${st.rounds.length}</dd>
+        </dl>
+        <div class="game-foot">${confirm
+          ? `<button class="linkbtn" type="button" data-act="hcancel">Garder</button><button class="linkbtn danger" type="button" data-act="pdel" data-id="${rec.id}">Oui, supprimer cette partie</button>`
+          : `<button class="linkbtn" type="button" data-act="hask" data-id="p:${rec.id}">Supprimer</button><button class="btn primary sm" type="button" data-act="presume" data-id="${rec.id}">Reprendre</button>`}</div>
+      </article>`;
+    }).join('');
     const list = n ? archive.map(g => {
       const sorted = [...g.players].sort((a,b) => (a.out-b.out) || (a.total-b.total));
       const confirm = histConfirm === g.id;
@@ -661,7 +737,11 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
       </article>`;
     }).join('') : '<p class="empty">Aucune partie terminée pour l\'instant. Chaque partie s\'enregistre ici automatiquement dès qu\'il y a un gagnant.</p>';
     $('sheet').innerHTML = `
-      <h2 id="modal-title">Historique des parties</h2>
+      <h2 id="modal-title">Parties</h2>
+      ${np ? `<h3 class="hist-title">À reprendre</h3>
+      <p class="hist-sum">${np} partie${np>1?'s':''} interrompue${np>1?'s':''}. Reprendre une partie met de côté celle en cours, s'il y en a une.</p>
+      <div class="hist">${pausedList}</div>` : ''}
+      <h3 class="hist-title">Terminées</h3>
       ${n ? `<p class="hist-sum">${n} partie${n>1?'s':''} terminée${n>1?'s':''}, de la plus récente à la plus ancienne. Enregistré sur cet appareil.</p>` : ''}
       <div class="hist">${list}</div>
       ${histConfirm === 'all' ? '<div class="notice"><span><strong>Tout l\'historique sera effacé.</strong> Cette action est définitive.</span></div>' : ''}
@@ -678,6 +758,8 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
     const act = b.dataset.act;
     if (act === 'hask'){ histConfirm = b.dataset.id; drawHistory(); return; }
     if (act === 'hcancel'){ histConfirm = null; drawHistory(); return; }
+    if (act === 'presume'){ resumeGame(b.dataset.id); return; }
+    if (act === 'pdel'){ paused = paused.filter(p => p.id !== b.dataset.id); savePaused(); histConfirm = null; drawHistory(); render(); return; }
     if (act === 'hdel'){
       const id = b.dataset.id;
       archive = archive.filter(g => g.id !== id);
@@ -690,7 +772,7 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
     }
     if (b.dataset.count){
       const r = readSettings(); if (r.settings) setup.settings = r.settings;
-      setup.count = +b.dataset.count; setup.confirm = false; drawSetup(); return;
+      setup.count = +b.dataset.count; drawSetup(); return;
     }
     if (b.dataset.act === 'close'){ $('modal').hidden = true; return; }
     if (b.dataset.act === 'go'){
@@ -700,8 +782,7 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
         state.settings = r.settings; $('modal').hidden = true; render(); return;
       }
       setup.settings = r.settings;
-      const inProgress = !state.demo && state.rounds.length > 0;
-      if (inProgress && !setup.confirm){ setup.confirm = true; drawSetup(); return; }
+      if (isInProgress()) pauseCurrent();
       const players = [...Array(setup.count)].map((_,i) => setup.names[i].trim() || ('Joueur ' + (i+1)));
       state = freshState(players, r.settings);
       $('modal').hidden = true; render();
@@ -715,6 +796,10 @@ tfoot td{font-family:var(--display); font-weight:900; font-size:20px; background
   $('btn-demo-start').addEventListener('click', () => openSetup('new'));
   $('btn-rules').addEventListener('click', () => openSetup('rules'));
   $('btn-history').addEventListener('click', openHistory);
+  $('btn-paused-list').addEventListener('click', openHistory);
+  $('btn-idle-list').addEventListener('click', openHistory);
+  $('btn-idle-new').addEventListener('click', () => openSetup('new'));
+  $('btn-pause').addEventListener('click', pauseAndIdle);
 
   /* ---------- Installation (PWA) ---------- */
   let deferredPrompt = null;
